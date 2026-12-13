@@ -8,19 +8,23 @@ function list(){const paidCount = state.players.filter(player => player.paid).le
 function picker(){return `<label>Disputa</label><select onchange="selected=+this.value;render()">${comps.map((c,i)=>`<option value="${i}" ${i===selected?'selected':''}>${c[2]}</option>`).join('')}</select>`}function shuffle(a){a=[...a];for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 const tournamentFormats = {
   ABF: {groups: 4, min: 8, playoff: 'quarters', label: '4 grupos com quartas de final'},
-  ABM: {groups: 1, min: 4, playoff: 'none', label: 'Grupo único, todos contra todos'},
+  ABM: {groups: 2, min: 6, playoff: 'semis', label: '2 grupos com semifinais'},
   standard: {groups: 2, min: 4, playoff: 'semis', label: '2 grupos com semifinais'}
 };
 function formatFor(c) { return tournamentFormats[eventKey(c)] || tournamentFormats.standard; }
 function actualFormat(e) { return e.playoff || 'semis'; }
 function groupLabel(e, i) { return e.groups.length === 1 ? 'Grupo único' : 'Grupo ' + 'ABCD'[i]; }
+const fixedABMIds = ["96444c38-dee0-4a99-bf8a-d8807438011d","03d6c886-8f03-438d-9045-76bed9298804"];
 function drawPage() {
   const c = comps[selected], e = state.events[eventKey(c)], f = formatFor(c);
   const a = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]);
   const b = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][1]);
+  const rule = eventKey(c) === 'ABM'
+    ? 'Dupla fixa: ' + fixedABMIds.map(pid => esc(state.players.find(p => p.id === pid)?.name || 'atleta ausente')).join(' e ') + '. As demais duplas e os grupos serão sorteados.'
+    : `Uma dupla reúne um atleta ${c[0][0]} e um atleta ${c[0][1]}.`;
   return `<section class="card"><h2>Sorteio de duplas e grupos</h2><p class="notice">Somente pagamentos confirmados participam do sorteio.</p>${picker()}
     <p><span class="pill">${c[0][0]}: ${a.length} atletas</span><span class="pill">${c[0][1]}: ${b.length} atletas</span></p>
-    <p><strong>${f.label}</strong></p><p class="muted">Uma dupla reúne um atleta ${c[0][0]} e um atleta ${c[0][1]}. Mínimo: ${f.min} duplas. Os excedentes ficam na lista de espera.</p>
+    <p><strong>${f.label}</strong></p><p class="muted">${rule} Mínimo: ${f.min} duplas. Os excedentes ficam na lista de espera.</p>
     ${e && actualFormat(e) !== f.playoff ? '<p class="notice">O sorteio salvo usa o formato antigo. Ele continua intacto. Refazer o sorteio aplica o novo formato e substitui apenas os jogos e placares desta disputa.</p>' : ''}
     <button class="primary" onclick="draw()">${e ? 'Refazer sorteio' : 'Sortear duplas e grupos'}</button>
     ${e ? `<h3>Duplas sorteadas</h3>${e.pairs.map(p => `<p class="pill">${labelPair(p)}</p>`).join('')}
@@ -50,6 +54,22 @@ async function draw() {
   const c = comps[selected], key = eventKey(c), f = formatFor(c);
   const aa = shuffle(state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]));
   const bb = shuffle(state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][1]));
+  if (key === 'ABM') {
+    const pools = [aa, bb];
+    for (const [i, pool] of pools.entries()) {
+      const index = pool.findIndex(p => p.id === fixedABMIds[i]);
+      if (index < 0) {
+        alert('Confira a inscrição, a categoria e o pagamento dos dois atletas da dupla fixa.');
+        return;
+      }
+      const [player] = pool.splice(index, 1);
+      pool.unshift(player);
+    }
+    // Depois dos pares A/B, forme duplas com os excedentes já embaralhados.
+    const larger = aa.length > bb.length ? aa : bb;
+    const smaller = larger === aa ? bb : aa;
+    while (larger.length - smaller.length >= 2) smaller.push(larger.pop());
+  }
   const n = Math.min(aa.length,bb.length);
   if (n < f.min) { alert(`São necessárias pelo menos ${f.min} duplas para este formato.`); return; }
   if (state.events[key] && !confirm('Refazer o sorteio substitui os confrontos e apaga os placares desta disputa. Inscrições e Pix permanecem. Continuar?')) return;
