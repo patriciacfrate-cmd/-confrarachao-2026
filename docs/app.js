@@ -19,6 +19,95 @@ const fixedPairs = {
   ABM: ["96444c38-dee0-4a99-bf8a-d8807438011d","03d6c886-8f03-438d-9045-76bed9298804"],
   CDM: ["0933bd02-d9b2-4ae7-ad4e-06c0bbd25a25","6313a4be-9140-4c53-baae-f832cf8ee08b"]
 };
+function pairLock(event, pair, key) {
+  if (pair.ids.some(id => fixedPairs[key]?.includes(id))) return 'Dupla fixa';
+  const games = [...event.matches, ...(event.quarters || []), ...event.semis, event.final];
+  if (games.some(m => m && (m.a === pair.id || m.b === pair.id) && (m.sa != null || m.sb != null))) {
+    return 'Já tem placar';
+  }
+  return '';
+}
+
+function pairRow(event, pair, key) {
+  const lock = pairLock(event, pair, key);
+  const action = lock ? `<span class="muted">${lock}</span>` :
+    `<button type="button" onclick="editPair(this,${event.pairs.indexOf(pair)})">Editar dupla</button>`;
+  return `<div class="match"><div class="pair-row"><strong>${labelPair(pair)}</strong>${action}</div></div>`;
+}
+
+function editPair(button, index) {
+  const category = comps[selected], key = eventKey(category);
+  const event = state.events[key], pair = event.pairs[index];
+  const startRevision = revision;
+  document.getElementById('pair-editor')?.remove();
+  const form = document.createElement('form');
+  form.id = 'pair-editor';
+  form.innerHTML = `<label>Quem sai desta dupla?
+      <select name="out">${pair.names.map((n,i) => `<option value="${i}">${esc(n)}</option>`).join('')}</select></label>
+    <label>Quem entra?
+      <select name="incoming" required><option value="">Escolha um atleta</option></select></label>
+    <div role="status"></div>
+    <button class="primary" disabled>Salvar troca</button>
+    <button type="button">Cancelar</button>`;
+  const incoming = form.elements.incoming;
+  const submit = form.querySelector('.primary');
+  const preview = form.querySelector('[role=status]');
+  const options = [];
+  function addOption(player, other, slot, group) {
+    if (!player?.paid || !relevant(player, category)) return;
+    const option = new Option(player.name + ' · ' + group, options.length);
+    incoming.add(option);
+    options.push({player, other, slot});
+  }
+  for (const player of state.players.slice().sort((a,b) => a.name.localeCompare(b.name,'pt-BR'))) {
+    const other = event.pairs.find(p => p.ids.includes(player.id));
+    if (other) {
+      if (other === pair || pairLock(event, other, key)) continue;
+      const group = event.groups.findIndex(g => g.includes(other.id));
+      addOption(player, other, other.ids.indexOf(player.id), groupLabel(event, group));
+    } else if (event.waiting.some(p => p.id === player.id)) {
+      addOption(player, null, null, 'Lista de espera');
+    }
+  }
+  function prepare() {
+    if (incoming.value === '') return;
+    const {player, other, slot} = options[Number(incoming.value)];
+    const out = Number(form.elements.out.value);
+    const outgoing = state.players.find(p => p.id === pair.ids[out]);
+    if (!outgoing?.paid || !relevant(outgoing, category)) return;
+    function replace(original, position, athlete) {
+      const copy = {...original, ids:[...original.ids], names:[...original.names]};
+      copy.ids[position] = athlete.id;
+      copy.names[position] = athlete.name;
+      return copy;
+    }
+    const first = replace(pair, out, player);
+    const second = other && replace(other, slot, outgoing);
+    const pairs = event.pairs.map(p => p === pair ? first : p === other ? second : p);
+    const waiting = other ? event.waiting : event.waiting.map(p => p.id === player.id ? outgoing : p);
+    return {first, second, outgoing, updated:{...event, pairs, waiting}};
+  }
+  form.onchange = () => {
+    const change = prepare();
+    submit.disabled = !change;
+    preview.innerHTML = change ? `<p><strong>Nova dupla</strong><br>${labelPair(change.first)}</p>
+      ${change.second ? `<p><strong>Outra dupla</strong><br>${labelPair(change.second)}</p>` :
+        `<p>Vai para a espera: ${esc(change.outgoing.name)}</p>`}` : '';
+  };
+  form.querySelector('button[type=button]').onclick = () => form.remove();
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    if (busy || startRevision !== revision || state.events[key] !== event) return;
+    const change = prepare();
+    if (!change || !confirm('Confirmar a troca nas súmulas e nos jogos desta categoria?')) return;
+    const next = {...state, events:{...state.events, [key]:change.updated}};
+    if (await save(next)) render();
+  };
+  if (!options.length) preview.textContent = 'Nenhum atleta disponível para troca.';
+  button.closest('.match').append(form);
+  form.scrollIntoView({block:'nearest'});
+}
+
 function drawPage() {
   const c = comps[selected], e = state.events[eventKey(c)], f = formatFor(c);
   const a = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]);
@@ -32,8 +121,7 @@ function drawPage() {
     <p><strong>${f.label}</strong></p><p class="muted">${rule} Mínimo: ${f.min} duplas. Os excedentes ficam na lista de espera.</p>
     ${e && actualFormat(e) !== f.playoff ? '<p class="notice">O sorteio salvo usa o formato antigo. Ele continua intacto. Refazer o sorteio aplica o novo formato e substitui apenas os jogos e placares desta disputa.</p>' : ''}
     <button class="primary" onclick="draw()">${e ? 'Refazer sorteio' : 'Sortear duplas e grupos'}</button>
-    ${e ? `<h3>Duplas sorteadas</h3>${e.pairs.map(p => `<p class="pill">${labelPair(p)}</p>`).join('')}
-    <h3>Grupos</h3>${e.groups.map((g,i) => `<h3>${groupLabel(e,i)}</h3>${g.map(pid => `<p>${labelPair(e.pairs.find(p => p.id === pid))}</p>`).join('')}`).join('')}
+    ${e ? `<h3>Grupos</h3>${e.groups.map((g,i) => `<h3>${groupLabel(e,i)}</h3>${g.map(pid => pairRow(e, e.pairs.find(p => p.id === pid), eventKey(c))).join('')}`).join('')}
     ${e.waiting.length ? `<h3>Lista de espera</h3><p>${e.waiting.map(p => esc(p.name)+' ('+p.cat+')').join(', ')}</p>` : ''}` : ''}</section>`;
 }
 function newMatch(stage, a, b) { return {id:id(),stage,a,b,sa:null,sb:null}; }
@@ -451,15 +539,15 @@ async function sync(force = false, epoch = sessionEpoch) {
   else render();
 }
 
-async function save() {
+async function save(next = state) {
   const epoch = sessionEpoch;
   busy = true;
   workspace.disabled = true;
-  const {data, error} = await client.rpc('save_event_state', {
-    expected_revision: revision,
-    new_payload: state
-  });
   try {
+    const {data, error} = await client.rpc('save_event_state', {
+      expected_revision: revision,
+      new_payload: next
+    });
     if (epoch !== sessionEpoch) return false;
     if (error || data === null) {
       message(error
@@ -468,9 +556,13 @@ async function save() {
       await sync(true, epoch);
       return false;
     }
+    state = next;
     revision = data;
     message('Alteração salva.');
     return true;
+  } catch {
+    if (epoch === sessionEpoch) message('Falha de conexão. Confira os dados antes de tentar novamente.');
+    return false;
   } finally {
     busy = false;
     workspace.disabled = false;
