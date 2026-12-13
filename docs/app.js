@@ -14,13 +14,17 @@ const tournamentFormats = {
 function formatFor(c) { return tournamentFormats[eventKey(c)] || tournamentFormats.standard; }
 function actualFormat(e) { return e.playoff || 'semis'; }
 function groupLabel(e, i) { return e.groups.length === 1 ? 'Grupo único' : 'Grupo ' + 'ABCD'[i]; }
-const fixedABMIds = ["96444c38-dee0-4a99-bf8a-d8807438011d","03d6c886-8f03-438d-9045-76bed9298804"];
+const fixedPairs = {
+  ABM: ["96444c38-dee0-4a99-bf8a-d8807438011d","03d6c886-8f03-438d-9045-76bed9298804"],
+  CDM: ["0933bd02-d9b2-4ae7-ad4e-06c0bbd25a25","6313a4be-9140-4c53-baae-f832cf8ee08b"]
+};
 function drawPage() {
   const c = comps[selected], e = state.events[eventKey(c)], f = formatFor(c);
   const a = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]);
   const b = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][1]);
-  const rule = eventKey(c) === 'ABM'
-    ? 'Dupla fixa: ' + fixedABMIds.map(pid => esc(state.players.find(p => p.id === pid)?.name || 'atleta ausente')).join(' e ') + '. As demais duplas e os grupos serão sorteados.'
+  const fixedIds = fixedPairs[eventKey(c)];
+  const rule = fixedIds
+    ? 'Dupla fixa: ' + fixedIds.map(pid => esc(state.players.find(p => p.id === pid)?.name || 'atleta ausente')).join(' e ') + '. As demais duplas e os grupos serão sorteados.'
     : `Uma dupla reúne um atleta ${c[0][0]} e um atleta ${c[0][1]}.`;
   return `<section class="card"><h2>Sorteio de duplas e grupos</h2><p class="notice">Somente pagamentos confirmados participam do sorteio.</p>${picker()}
     <p><span class="pill">${c[0][0]}: ${a.length} atletas</span><span class="pill">${c[0][1]}: ${b.length} atletas</span></p>
@@ -54,10 +58,11 @@ async function draw() {
   const c = comps[selected], key = eventKey(c), f = formatFor(c);
   const aa = shuffle(state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]));
   const bb = shuffle(state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][1]));
-  if (key === 'ABM') {
+  const fixedIds = fixedPairs[key];
+  if (fixedIds) {
     const pools = [aa, bb];
     for (const [i, pool] of pools.entries()) {
-      const index = pool.findIndex(p => p.id === fixedABMIds[i]);
+      const index = pool.findIndex(p => p.id === fixedIds[i]);
       if (index < 0) {
         alert('Confira a inscrição, a categoria e o pagamento dos dois atletas da dupla fixa.');
         return;
