@@ -9,6 +9,7 @@ function picker(){return `<label>Disputa</label><select onchange="selected=+this
 const tournamentFormats = {
   ABF: {groups: 4, min: 8, playoff: 'quarters', label: '4 grupos com quartas de final'},
   ABM: {groups: 2, min: 6, playoff: 'semis', label: '2 grupos com semifinais'},
+  CDF: {groups: 3, min: 9, playoff: 'quarters', label: '3 grupos de 3 duplas • duas melhores líderes direto nas semifinais'},
   standard: {groups: 2, min: 4, playoff: 'semis', label: '2 grupos com semifinais'}
 };
 function formatFor(c) { return tournamentFormats[eventKey(c)] || tournamentFormats.standard; }
@@ -23,7 +24,7 @@ function drawPage() {
   const a = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][0]);
   const b = state.players.filter(p => p.paid && p.sex === c[1] && p.cat === c[0][1]);
   const fixedIds = fixedPairs[eventKey(c)];
-  const rule = fixedIds
+  const rule = eventKey(c) === 'CDF' ? 'Prioridade para duplas C/D. Atletas excedentes formam duplas entre si.' : fixedIds
     ? 'Dupla fixa: ' + fixedIds.map(pid => esc(state.players.find(p => p.id === pid)?.name || 'atleta ausente')).join(' e ') + '. As demais duplas e os grupos serão sorteados.'
     : `Uma dupla reúne um atleta ${c[0][0]} e um atleta ${c[0][1]}.`;
   return `<section class="card"><h2>Sorteio de duplas e grupos</h2><p class="notice">Somente pagamentos confirmados participam do sorteio.</p>${picker()}
@@ -70,6 +71,8 @@ async function draw() {
       const [player] = pool.splice(index, 1);
       pool.unshift(player);
     }
+  }
+  if (fixedIds || key === 'CDF') {
     // Depois dos pares A/B, forme duplas com os excedentes já embaralhados.
     const larger = aa.length > bb.length ? aa : bb;
     const smaller = larger === aa ? bb : aa;
@@ -84,7 +87,33 @@ async function draw() {
   state.events[key] = {pairs,groups,matches:groups.flatMap(groupFixtures),waiting:[...aa.slice(n),...bb.slice(n)],playoff:f.playoff,quarters:[],semis:[],final:null};
   if (await save()) render();
 }
-function standings(e,gi){let stats=e.groups[gi].map(pid=>({pid,pts:0,w:0,d:0,l:0,for:0,against:0}));e.matches.filter(m=>m.group===gi&&m.sa!==null&&m.sb!==null).forEach(m=>{let a=stats.find(x=>x.pid===m.a),b=stats.find(x=>x.pid===m.b);a.for+=m.sa;a.against+=m.sb;b.for+=m.sb;b.against+=m.sa;if(m.sa>m.sb){a.w++;a.pts+=3;b.l++}else if(m.sa<m.sb){b.w++;b.pts+=3;a.l++}else{a.d++;b.d++;a.pts++;b.pts++}});return stats.sort((a,b)=>b.pts-a.pts||(b.for-b.against)-(a.for-a.against)||b.for-a.for||a.pid.localeCompare(b.pid))}
+function threeGroups(e) {
+  return actualFormat(e) === 'quarters' && e.groups.length === 3;
+}
+function compareCampaign(a, b) {
+  return b.w - a.w || (b.for - b.against) - (a.for - a.against) || b.for - a.for;
+}
+function tieRank(e, pid) {
+  return (e.tieOrder || e.groups.flat()).indexOf(pid);
+}
+function rankGroup(e, stats) {
+  return stats.sort((a, b) => {
+    if (a.w !== b.w) return b.w - a.w;
+    if (stats.filter(p => p.w === a.w).length === 2) {
+      const match = e.matches.find(m => (m.a === a.pid && m.b === b.pid) || (m.b === a.pid && m.a === b.pid));
+      if (match && match.sa !== null && match.sb !== null && match.sa !== match.sb) {
+        return winner(match) === a.pid ? -1 : 1;
+      }
+    }
+    return compareCampaign(a,b) || tieRank(e,a.pid) - tieRank(e,b.pid);
+  });
+}
+function rankedGroups(e) {
+  return e.groups.map((_,i) => standings(e,i)).sort(([a],[b]) =>
+    compareCampaign(a,b) || tieRank(e,a.pid) - tieRank(e,b.pid));
+}
+function standings(e,gi){let stats=e.groups[gi].map(pid=>({pid,pts:0,w:0,d:0,l:0,for:0,against:0}));e.matches.filter(m=>m.group===gi&&m.sa!==null&&m.sb!==null).forEach(m=>{let a=stats.find(x=>x.pid===m.a),b=stats.find(x=>x.pid===m.b);a.for+=m.sa;a.against+=m.sb;b.for+=m.sb;b.against+=m.sa;if(m.sa>m.sb){a.w++;a.pts+=3;b.l++}else if(m.sa<m.sb){b.w++;b.pts+=3;a.l++}else{a.d++;b.d++;a.pts++;b.pts++}});if (threeGroups(e)) return rankGroup(e,stats);
+return stats.sort((a,b)=>b.pts-a.pts||(b.for-b.against)-(a.for-a.against)||b.for-a.for||a.pid.localeCompare(b.pid))}
 function matchHtml(m,e){let a=e.pairs.find(p=>p.id===m.a),b=e.pairs.find(p=>p.id===m.b);return `<div class="match"><div class="matchrow"><strong>${labelPair(a)}</strong><input class="score" id="a_${m.id}" type="number" min="0" value="${m.sa??''}" placeholder="0"><span>×</span><input class="score" id="b_${m.id}" type="number" min="0" value="${m.sb??''}" placeholder="0"><strong>${labelPair(b)}</strong><button onclick="score('${m.id}')">Salvar</button></div></div>`}
 
 async function score(mid) {
@@ -102,7 +131,10 @@ async function score(mid) {
   const affected = [dropQuarters && 'quartas', dropSemis && 'semifinais', dropFinal && 'final'].filter(Boolean);
   if (affected.length && !confirm('Alterar este placar remove os jogos e placares de: ' + affected.join(', ') + '. Continuar?')) return;
   m.sa = +a; m.sb = +b;
-  if (dropQuarters) e.quarters = [];
+  if (dropQuarters) {
+    e.quarters = [];
+    delete e.tieOrder;
+  }
   if (dropSemis) e.semis = [];
   if (dropFinal) e.final = null;
   if (await save()) render();
@@ -130,6 +162,11 @@ function gamesPage() {
   const btn = (fn,label,enabled) => `<button class="primary" onclick="${fn}()" ${enabled ? '' : 'disabled'}>${label}</button>`;
   const round = (label,ms) => `<h2>${label}</h2>${ms.map(m => matchHtml(m,e)).join('')}`;
   let rounds = '';
+  if (threeGroups(e) && quarters.length) {
+    const leaders = rankedGroups(e).slice(0,2);
+    rounds = '<h3>Direto para as semifinais</h3>' + leaders.map(([leader],i) =>
+      `<p>${i+1}ª líder: ${labelPair(e.pairs.find(p => p.id === leader.pid))}</p>`).join('');
+  }
   if (fmt === 'none') {
     if (tableReady) rounds = '<h2>Classificação final do grupo único</h2>';
   } else {
@@ -146,11 +183,21 @@ function gamesPage() {
   }
   return `<section class="card"><h2>Jogos e resultados</h2>${picker()}
     ${fmt !== formatFor(c).playoff ? '<p class="notice">Sorteio salvo no formato antigo. Para usar o novo, revise a aba Sorteio e grupos.</p>' : ''}
-    ${groups}<p class="muted">Desempate: pontos, saldo e pontos marcados. Se persistir, a ordem do painel é apenas técnica; a organização deve revisar antes de fechar a classificação ou gerar o mata-mata.</p>${rounds}</section>`;
+    ${groups}<p class="muted">${threeGroups(e) ? 'Passam duas por grupo. As duas melhores líderes vão direto às semifinais. Critérios: vitórias, confronto direto entre duas empatadas do mesmo grupo, saldo e games ganhos. Empates restantes são sorteados ao gerar as quartas.' : 'Desempate: pontos, saldo e pontos marcados. Se persistir, a ordem do painel é apenas técnica; a organização deve revisar antes de fechar a classificação ou gerar o mata-mata.'}</p>${rounds}</section>`;
 }
 async function makeQuarters() {
   const e = state.events[eventKey(comps[selected])];
   if (!e || actualFormat(e) !== 'quarters' || e.quarters.length || !completed(e.matches)) return;
+  if (threeGroups(e)) {
+    e.tieOrder = shuffle(e.groups.flat());
+    const [first, second, third] = rankedGroups(e);
+    e.quarters = [
+      newMatch('quarter', third[0].pid, second[1].pid),
+      newMatch('quarter', first[1].pid, third[1].pid)
+    ];
+    if (await save()) render();
+    return;
+  }
   const [a,b,c,d] = e.groups.map((_,i) => standings(e,i));
   if (![a,b,c,d].every(g => g?.length >= 2)) return;
   e.quarters = [newMatch('quarter',a[0].pid,b[1].pid),newMatch('quarter',c[0].pid,d[1].pid),
@@ -160,7 +207,14 @@ async function makeQuarters() {
 async function makeSemis() {
   const e = state.events[eventKey(comps[selected])];
   if (!e || actualFormat(e) === 'none' || e.semis.length || !completed(e.matches)) return;
-  if (actualFormat(e) === 'quarters') {
+  if (threeGroups(e)) {
+    if (e.quarters.length !== 2 || !completed(e.quarters)) return;
+    const [first, second] = rankedGroups(e);
+    e.semis = [
+      newMatch('semi', first[0].pid, winner(e.quarters[0])),
+      newMatch('semi', second[0].pid, winner(e.quarters[1]))
+    ];
+  } else if (actualFormat(e) === 'quarters') {
     if (e.quarters.length !== 4 || !completed(e.quarters)) return;
     const [q1,q2,q3,q4] = e.quarters;
     e.semis = [newMatch('semi',winner(q1),winner(q2)),newMatch('semi',winner(q3),winner(q4))];
