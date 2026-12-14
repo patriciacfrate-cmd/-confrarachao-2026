@@ -185,6 +185,47 @@ function tieRank(e, pid) {
   return (e.tieOrder || e.groups.flat()).indexOf(pid);
 }
 function rankGroup(e, stats) {
+  const bucket = (items, value) => {
+    const keys = [...new Set(items.map(value))].sort((a,b) => b-a);
+    return keys.map(key => items.filter(item => value(item) === key));
+  };
+  const saldo = p => p.for - p.against;
+  const completedGroup = completed(e.matches.filter(m => stats.some(p => p.pid === m.a) && stats.some(p => p.pid === m.b)));
+  const headToHead = ([a,b]) => {
+    const match = e.matches.find(m => (m.a === a.pid && m.b === b.pid) || (m.b === a.pid && m.a === b.pid));
+    if (match && match.sa !== null && match.sb !== null && match.sa !== match.sb) {
+      return winner(match) === a.pid ? [a,b] : [b,a];
+    }
+    return [a,b].map(p => ({...p, unresolved: 'confronto'}));
+  };
+  return bucket(stats, p => p.w).flatMap(tied => {
+    if (tied.length === 1) return tied;
+    if (!completedGroup) return tied.map(p => ({...p, unresolved: 'pendente'}));
+    if (tied.length === 2) return headToHead(tied);
+    if (tied.length !== 3) return tied.map(p => ({...p, unresolved: 'regulamento'}));
+    return bucket(tied, saldo).flatMap(sameSaldo => {
+      if (sameSaldo.length === 1) return sameSaldo;
+      if (sameSaldo.length === 2) return headToHead(sameSaldo);
+      const order = e.groupTieOrder;
+      if (Array.isArray(order) && sameSaldo.every(p => order.includes(p.pid))) {
+        return sameSaldo.sort((a,b) => order.indexOf(a.pid) - order.indexOf(b.pid));
+      }
+      return sameSaldo.map(p => ({...p, unresolved: 'sorteio'}));
+    });
+  });
+}
+function resolveGroupTies(e) {
+  const pending = e.groups.flatMap((_,i) => standings(e,i)).filter(p => p.unresolved);
+  if (!pending.length) return true;
+  if (pending.some(p => p.unresolved !== 'sorteio')) {
+    alert('Há um empate sem confronto direto vencedor ou fora dos critérios previstos. Revise os placares antes de gerar a próxima fase.');
+    return false;
+  }
+  if (!confirm('Há três duplas empatadas em vitórias e saldo. Sortear a ordem da classificação entre as empatadas e gerar esta fase? As duplas e os confrontos da fase de grupos não serão alterados.')) return false;
+  e.groupTieOrder = shuffle(pending.map(p => p.pid));
+  return true;
+}
+function legacyRankGroup(e, stats) {
   return stats.sort((a, b) => {
     if (a.w !== b.w) return b.w - a.w;
     if (stats.filter(p => p.w === a.w).length === 2) {
@@ -196,12 +237,15 @@ function rankGroup(e, stats) {
     return compareCampaign(a,b) || tieRank(e,a.pid) - tieRank(e,b.pid);
   });
 }
-function rankedGroups(e) {
-  return e.groups.map((_,i) => standings(e,i)).sort(([a],[b]) =>
+function rankedGroups(e, legacy = false) {
+  return e.groups.map((_,i) => standings(e,i,legacy)).sort(([a],[b]) =>
     compareCampaign(a,b) || tieRank(e,a.pid) - tieRank(e,b.pid));
 }
-function standings(e,gi){let stats=e.groups[gi].map(pid=>({pid,pts:0,w:0,d:0,l:0,for:0,against:0}));e.matches.filter(m=>m.group===gi&&m.sa!==null&&m.sb!==null).forEach(m=>{let a=stats.find(x=>x.pid===m.a),b=stats.find(x=>x.pid===m.b);a.for+=m.sa;a.against+=m.sb;b.for+=m.sb;b.against+=m.sa;if(m.sa>m.sb){a.w++;a.pts+=3;b.l++}else if(m.sa<m.sb){b.w++;b.pts+=3;a.l++}else{a.d++;b.d++;a.pts++;b.pts++}});if (threeGroups(e)) return rankGroup(e,stats);
-return stats.sort((a,b)=>b.pts-a.pts||(b.for-b.against)-(a.for-a.against)||b.for-a.for||a.pid.localeCompare(b.pid))}
+function standings(e,gi,legacy=false){let stats=e.groups[gi].map(pid=>({pid,pts:0,w:0,d:0,l:0,for:0,against:0}));e.matches.filter(m=>m.group===gi&&m.sa!==null&&m.sb!==null).forEach(m=>{let a=stats.find(x=>x.pid===m.a),b=stats.find(x=>x.pid===m.b);a.for+=m.sa;a.against+=m.sb;b.for+=m.sb;b.against+=m.sa;if(m.sa>m.sb){a.w++;a.pts+=3;b.l++}else if(m.sa<m.sb){b.w++;b.pts+=3;a.l++}else{a.d++;b.d++;a.pts++;b.pts++}});return legacy ? legacyRankGroup(e,stats) : rankGroup(e,stats)}
+function directLeaderIds(e) {
+  if (Array.isArray(e.qualifyingLeaderIds) && e.qualifyingLeaderIds.length === 2) return e.qualifyingLeaderIds;
+  return rankedGroups(e, true).slice(0,2).map(([leader]) => leader.pid);
+}
 function matchHtml(m,e){let a=e.pairs.find(p=>p.id===m.a),b=e.pairs.find(p=>p.id===m.b);return `<div class="match"><div class="matchrow"><strong>${labelPair(a)}</strong><input class="score" id="a_${m.id}" type="number" min="0" value="${m.sa??''}" placeholder="0"><span>×</span><input class="score" id="b_${m.id}" type="number" min="0" value="${m.sb??''}" placeholder="0"><strong>${labelPair(b)}</strong><button onclick="score('${m.id}')">Salvar</button></div></div>`}
 
 async function score(mid) {
@@ -218,10 +262,12 @@ async function score(mid) {
   const dropFinal = (m.stage === 'group' || ((m.stage === 'quarter' || m.stage === 'semi') && winnerChanges)) && !!e.final;
   const affected = [dropQuarters && 'quartas', dropSemis && 'semifinais', dropFinal && 'final'].filter(Boolean);
   if (affected.length && !confirm('Alterar este placar remove os jogos e placares de: ' + affected.join(', ') + '. Continuar?')) return;
+  if (m.stage === 'group') delete e.groupTieOrder;
   m.sa = +a; m.sb = +b;
   if (dropQuarters) {
     e.quarters = [];
     delete e.tieOrder;
+    delete e.qualifyingLeaderIds;
   }
   if (dropSemis) e.semis = [];
   if (dropFinal) e.final = null;
@@ -243,7 +289,7 @@ function gamesPage() {
     }).join('');
     return `<h3>${groupLabel(e,i)} · jogos</h3>${rows}<h3>Classificação · ${groupLabel(e,i)}</h3>
       <div class="scroll"><table><tr><th>Pos.</th><th>Dupla</th><th>Pts</th><th>V</th><th>E</th><th>D</th><th>Saldo</th></tr>
-      ${standings(e,i).map((s,j) => `<tr><td>${j+1}º</td><td>${labelPair(e.pairs.find(p => p.id === s.pid))}</td><td>${s.pts}</td><td>${s.w}</td><td>${s.d}</td><td>${s.l}</td><td>${s.for-s.against}</td></tr>`).join('')}</table></div>`;
+      ${standings(e,i).map((s,j) => `<tr><td>${s.unresolved ? (s.unresolved === 'sorteio' ? 'Sorteio pendente' : '—') : (j+1)+'º'}</td><td>${labelPair(e.pairs.find(p => p.id === s.pid))}</td><td>${s.pts}</td><td>${s.w}</td><td>${s.d}</td><td>${s.l}</td><td>${s.for-s.against}</td></tr>`).join('')}</table></div>`;
   }).join('');
   const tableReady = completed(e.matches);
   const quarters = e.quarters || [];
@@ -251,9 +297,9 @@ function gamesPage() {
   const round = (label,ms) => `<h2>${label}</h2>${ms.map(m => matchHtml(m,e)).join('')}`;
   let rounds = '';
   if (threeGroups(e) && quarters.length) {
-    const leaders = rankedGroups(e).slice(0,2);
-    rounds = '<h3>Direto para as semifinais</h3>' + leaders.map(([leader],i) =>
-      `<p>${i+1}ª líder: ${labelPair(e.pairs.find(p => p.id === leader.pid))}</p>`).join('');
+    const leaders = directLeaderIds(e);
+    rounds = '<h3>Direto para as semifinais</h3>' + leaders.map((pid,i) =>
+      `<p>${i+1}ª líder: ${labelPair(e.pairs.find(p => p.id === pid))}</p>`).join('');
   }
   if (fmt === 'none') {
     if (tableReady) rounds = '<h2>Classificação final do grupo único</h2>';
@@ -271,14 +317,16 @@ function gamesPage() {
   }
   return `<section class="card"><h2>Jogos e resultados</h2>${picker()}
     ${fmt !== formatFor(c).playoff ? '<p class="notice">Sorteio salvo no formato antigo. Para usar o novo, revise a aba Sorteio e grupos.</p>' : ''}
-    ${groups}<p class="muted">${threeGroups(e) ? 'Passam duas por grupo. As duas melhores líderes vão direto às semifinais. Critérios: vitórias, confronto direto entre duas empatadas do mesmo grupo, saldo e games ganhos. Empates restantes são sorteados ao gerar as quartas.' : 'Desempate: pontos, saldo e pontos marcados. Se persistir, a ordem do painel é apenas técnica; a organização deve revisar antes de fechar a classificação ou gerar o mata-mata.'}</p>${rounds}</section>`;
+    ${groups}<p class="muted">Classificação no grupo: mais vitórias. Duas duplas empatadas: confronto direto. Três empatadas: saldo de games; se só duas mantiverem o mesmo saldo, confronto direto entre elas; se as três tiverem saldo igual, sorteio confirmado pela organização ao gerar a próxima fase.</p>${threeGroups(e) ? '<p class="muted">Passam duas por grupo. As duas melhores líderes, comparadas entre grupos, vão direto às semifinais.</p>' : ''}${rounds}</section>`;
 }
 async function makeQuarters() {
   const e = state.events[eventKey(comps[selected])];
   if (!e || actualFormat(e) !== 'quarters' || e.quarters.length || !completed(e.matches)) return;
+  if (!resolveGroupTies(e)) return;
   if (threeGroups(e)) {
     e.tieOrder = shuffle(e.groups.flat());
     const [first, second, third] = rankedGroups(e);
+    e.qualifyingLeaderIds = [first[0].pid, second[0].pid];
     e.quarters = [
       newMatch('quarter', third[0].pid, second[1].pid),
       newMatch('quarter', first[1].pid, third[1].pid)
@@ -297,16 +345,17 @@ async function makeSemis() {
   if (!e || actualFormat(e) === 'none' || e.semis.length || !completed(e.matches)) return;
   if (threeGroups(e)) {
     if (e.quarters.length !== 2 || !completed(e.quarters)) return;
-    const [first, second] = rankedGroups(e);
+    const [first, second] = directLeaderIds(e);
     e.semis = [
-      newMatch('semi', first[0].pid, winner(e.quarters[0])),
-      newMatch('semi', second[0].pid, winner(e.quarters[1]))
+      newMatch('semi', first, winner(e.quarters[0])),
+      newMatch('semi', second, winner(e.quarters[1]))
     ];
   } else if (actualFormat(e) === 'quarters') {
     if (e.quarters.length !== 4 || !completed(e.quarters)) return;
     const [q1,q2,q3,q4] = e.quarters;
     e.semis = [newMatch('semi',winner(q1),winner(q2)),newMatch('semi',winner(q3),winner(q4))];
   } else {
+    if (!resolveGroupTies(e)) return;
     const a = standings(e,0), b = standings(e,1);
     if (a.length < 2 || b.length < 2) return;
     e.semis = [newMatch('semi',a[0].pid,b[1].pid),newMatch('semi',b[0].pid,a[1].pid)];
