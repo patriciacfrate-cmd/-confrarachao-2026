@@ -377,6 +377,13 @@ function openTab(next) {
 }
 
 const socialFee = 40;
+const childFee = 19;
+const guestFee = (kind, age) => kind === 'social' ? socialFee : kind === 'child' && Number.isInteger(age) && age >= 4 ? childFee : 0;
+const validGuestAge = age => Number.isInteger(age) && age >= 0 && age <= 32767;
+function matchGuestVersion(query, g) {
+  query = query.eq('id', g.id).eq('kind', g.kind).eq('paid', g.paid);
+  return g.age === null ? query.is('age', null) : query.eq('age', g.age);
+}
 let guestRows = null;
 let guestLoadError = false;
 let guestReadId = 0;
@@ -385,7 +392,7 @@ let guestBusy = false;
 function guestTotals() {
   const athletes = state.players.filter(p => p.paid).length * registrationFee;
   if (guestRows === null) return '';
-  const social = guestRows.filter(g => g.kind === 'social' && g.paid).length * socialFee;
+  const social = guestRows.reduce((sum, g) => sum + (g.paid ? guestFee(g.kind, g.age) : 0), 0);
   return `<span class="pill">Atletas: ${currency.format(athletes)}</span>
     <span class="pill">Confraternização: ${currency.format(social)}</span>
     <strong class="pill">Total confirmado: ${currency.format(athletes + social)}</strong>`;
@@ -397,7 +404,7 @@ function guestList() {
   if (!guestRows.length) return '<p class="muted">Nenhum convidado cadastrado.</p>';
   return `<div class="scroll"><table><thead><tr><th scope="col">Nome</th><th scope="col">Participação</th><th scope="col">Pagamento</th><th scope="col">Ações</th></tr></thead><tbody>${guestRows.map(g => `
     <tr><td>${esc(g.name)}</td><td>${g.kind === 'child' ? `Criança · ${g.age} ${g.age === 1 ? 'ano' : 'anos'}` : 'Só confraternização'}</td>
-    <td>${g.kind === 'child' ? 'Isento' : `<button type="button" class="${g.paid ? 'primary' : ''}" data-guest-id="${esc(g.id)}" onclick="toggleGuestPaid(this.dataset.guestId)">${g.paid ? '✓ Confirmado' : 'Confirmar Pix'}</button>`}</td>
+    <td>${!guestFee(g.kind, g.age) ? 'Isento' : `<button type="button" class="${g.paid ? 'primary' : ''}" data-guest-id="${esc(g.id)}" onclick="toggleGuestPaid(this.dataset.guestId)">${g.paid ? '✓ Confirmado' : 'Confirmar Pix'} · ${currency.format(guestFee(g.kind, g.age))}</button>`}</td>
     <td><button type="button" data-guest-id="${esc(g.id)}" onclick="editGuest(this.dataset.guestId)">Editar</button>
     <button type="button" class="danger" data-guest-id="${esc(g.id)}" onclick="removeGuest(this.dataset.guestId)">Excluir</button></td></tr>`).join('')}</tbody></table></div>`;
 }
@@ -409,9 +416,9 @@ function guestsPage() {
       <label for="guest-name">Nome completo</label><input id="guest-name" name="guestName" required maxlength="90">
       <label for="guest-kind">Tipo de participação</label><select id="guest-kind" name="kind" onchange="toggleGuestFields(this.form)">
         <option value="social">Só confraternização (${currency.format(socialFee)})</option>
-        <option value="child">Criança de até 8 anos (isenta)</option>
+        <option value="child">Criança (até 3 anos: isenta; a partir de 4: ${currency.format(childFee)})</option>
       </select>
-      <div id="guest-age-field" hidden><label for="guest-age">Idade em anos</label><input id="guest-age" name="age" type="number" min="0" max="8" step="1" disabled></div>
+      <div id="guest-age-field" hidden><label for="guest-age">Idade em anos</label><input id="guest-age" name="age" type="number" min="0" step="1" oninput="toggleGuestFields(this.form)" disabled></div>
       <div id="guest-paid-field"><label style="display:flex;gap:8px;align-items:center"><input style="width:auto" type="checkbox" name="paid"> Pix confirmado</label></div>
       <p><button class="primary">Cadastrar convidado</button></p>
     </form></section>
@@ -423,12 +430,13 @@ function guestsPage() {
 function toggleGuestFields(form) {
   const child = form.elements.kind.value === 'child';
   document.getElementById('guest-age-field').hidden = !child;
-  document.getElementById('guest-paid-field').hidden = child;
+  const fee = guestFee(form.elements.kind.value, form.elements.age.valueAsNumber);
+  document.getElementById('guest-paid-field').hidden = !fee;
   form.elements.age.disabled = !child;
   form.elements.age.required = child;
-  form.elements.paid.disabled = child;
-  if (child) form.elements.paid.checked = false;
-  else form.elements.age.value = '';
+  form.elements.paid.disabled = !fee;
+  if (!fee) form.elements.paid.checked = false;
+  if (!child) form.elements.age.value = '';
 }
 
 function refreshGuestView(previousRows, previousError) {
@@ -484,22 +492,22 @@ async function registerGuest(event) {
   const name = form.elements.guestName.value.trim();
   const kind = form.elements.kind.value;
   if (!name || name.length > 90) { message('Informe o nome do convidado.'); return; }
+  if (kind !== 'child' && kind !== 'social') return;
   const child = kind === 'child';
   const age = child ? form.elements.age.valueAsNumber : null;
-  if (child && (!Number.isInteger(age) || age < 0 || age > 8)) {
-    message('Informe uma idade de 0 a 8 anos para a isenção.'); return;
+  if (child && !validGuestAge(age)) {
+    message('Informe a idade da criança em anos completos.'); return;
   }
-  const paid = !child && form.elements.paid.checked;
+  const paid = Boolean(guestFee(kind, age) && form.elements.paid.checked);
   const saved = await changeGuests(() => client.from('event_guests').insert({name, kind, age, paid}).select('id'));
   if (saved && form.isConnected) { form.reset(); toggleGuestFields(form); }
 }
 
 async function toggleGuestPaid(id) {
   const g = guestRows?.find(row => row.id === id);
-  if (!g || g.kind !== 'social') return;
+  if (!g || !guestFee(g.kind, g.age)) return;
   if (g.paid && !confirm('Desfazer a confirmação deste Pix?')) return;
-  await changeGuests(() => client.from('event_guests').update({paid: !g.paid})
-    .eq('id', id).eq('paid', g.paid).select('id'));
+  await changeGuests(() => matchGuestVersion(client.from('event_guests').update({paid: !g.paid}), g).select('id'));
 }
 
 async function editGuest(id) {
@@ -510,18 +518,19 @@ async function editGuest(id) {
   if (input === null) return;
   const name = input.trim();
   if (!name || name.length > 90) { message('Informe um nome com até 90 caracteres.'); return; }
-  let age = g.age;
-  if (g.kind === 'child') {
-    const value = prompt('Idade em anos (0 a 8):', String(age));
-    if (value === null) return;
-    if (!/^[0-8]$/.test(value.trim())) { message('Informe uma idade de 0 a 8 anos.'); return; }
-    age = Number(value.trim());
+  const value = prompt('Para criança, informe a idade em anos completos. Para acompanhante adulto, deixe em branco.', g.age ?? '');
+  if (value === null) return;
+  const rawAge = value.trim();
+  const kind = rawAge ? 'child' : 'social';
+  const age = rawAge ? Number(rawAge) : null;
+  if (kind === 'child' && (!/^\d+$/.test(rawAge) || !validGuestAge(age))) {
+    message('Informe a idade da criança em anos completos.'); return;
   }
-  await changeGuests(() => {
-    let q = client.from('event_guests').update({name, age}).eq('id', id).eq('name', g.name);
-    if (g.kind === 'child') q = q.eq('age', g.age);
-    return q.select('id');
-  });
+  if (g.paid && guestFee(g.kind, g.age) !== guestFee(kind, age)) {
+    message('Desfaça a confirmação do Pix antes de alterar o valor deste convidado.'); return;
+  }
+  await changeGuests(() => matchGuestVersion(client.from('event_guests').update({name, kind, age}), g)
+    .eq('name', g.name).select('id'));
 }
 
 async function removeGuest(id) {
